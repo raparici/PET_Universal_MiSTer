@@ -1,0 +1,53 @@
+db
+greybox_tmp
+incremental_db
+output_files
+simulation
+hc_output
+scaler
+hps_isw_handoff
+vip
+*_sim
+.qsys_edit
+PLLJ_PLLSPE_INFO.txt
+*.bak
+*.orig
+*.rej
+*.qdf
+*.rpt
+*.smsg
+*.summary
+*.done
+*.jdi
+*.pin
+*.sof
+*.qws
+*.ppf
+*.ddb
+build_id.v
+c5_pin_model_dump.txt
+*.sopcinfo
+*.csv
+*.f
+*.cmp
+*.sip
+*.spd
+*.bsf
+*~
+*.xml
+*_netlist
+*.cdf
+
+# macOS
+.DS_Store
+
+# Quartus incremental-compile info
+cr_ie_info.json
+
+# ROMs: only the baked system image (roms/pet-universal.mif) is committed.
+# Raw Commodore dumps and per-model build byproducts stay out of the repo.
+roms/pet/
+roms/*.hex
+roms/*.rom
+roms/pet-4032.mif
+roms/pet-8032.mif
