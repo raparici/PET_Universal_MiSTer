@@ -83,6 +83,8 @@ module petuniversal_io
 
 	input        diag_l, 	// diag jumper input
 
+	input        crtc_off,	// CRTC disabled: $E880 is not decoded (pre-CRTC machine)
+
 	input        ce_cpu,	// CPU/Phi2 enable (PIA/VIA), scales with turbo
 	input        ce_crtc,	// CRTC char clock (CCLK), fixed 1 MHz
 	input        clk,
@@ -218,7 +220,7 @@ assign cass_write  = via_portb_out[3];
 // $E880 = addr reg, $E881 = data reg).  CRTC_TYPE=1 = 6545 (status bit5 = retrace).
 // ENABLE = chip select (CPU bus is stable across the access -> combinational is fine).
 // CCLK = ce_crtc (1 MHz).
-wire        crtc_sel = cs & addr[7];
+wire        crtc_sel = cs & addr[7] & ~crtc_off;   // not decoded when CRTC off
 wire [7:0]  crtc_data_out;
 
 UM6845R crtc

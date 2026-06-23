@@ -76,12 +76,16 @@ module petuniversal_hw
 	input            clk_stop,
 	input            diag_l,
 	input            mode80,     // 0 = 40 col (1 KB + mirror), 1 = 80 col (2 KB linear)
+	input            crtc_off,    // 1 = bypass CRTC, fixed-timing 40-col video (pre-CRTC PET)
+	input            refresh60,   // 0 = 50 Hz, 1 = 60 Hz (selects the CRTC editor ROM / fixed raster)
 	input            clk,
 	input            ce_7mp,
 	input            ce_7mn,
 	input            ce_cpu,      // CPU/Phi2 enable (PIA/VIA), scales with turbo
 	input            ce_1m,       // CRTC CCLK (1 MHz, fixed)
 	input            ce_dot,      // pixel/dot-clock enable (8 MHz 40 col / 16 MHz 80 col)
+	input            ce_vidp,     // fixed-video dot-clock phase 0 (~7 MHz, crtc_off path)
+	input            ce_vidn,     // fixed-video dot-clock phase 1 (~7 MHz, crtc_off path)
 	input            reset
 );
 
@@ -92,15 +96,26 @@ module petuniversal_hw
 /////////////////////////////////////////////////////////////
 wire [7:0]	rom_data;
 
-wire [10:0] charaddr;
+// Char ROM address: CRTC video path or fixed-timing path, selected by crtc_off.
+wire [10:0] charaddr_crtc;
+wire [10:0] charaddr_fixed;
+wire [10:0] charaddr = crtc_off ? charaddr_fixed : charaddr_crtc;
 wire [7:0] 	chardata;
 
 wire rom_wr = dma_we & dma_addr[15];
 
-// CPU $E000-$E7FF = screen editor.  the system ROM holds both editors; in 80 col
-// the window is remapped (one A14 apart) to the 80-col copy.
-wire        editor_sel   = (addr[15:11] == 5'b1110_0);   // $E000-$E7FF
-wire [14:0] cpu_rom_addr = (editor_sel & mode80) ? {1'b0, addr[13:0]} : addr[14:0];
+// CPU $E000-$E7FF = screen editor.  the system ROM holds five editor copies; the window
+// is remapped to the matching one per Video (crtc_off/mode80) + Refresh Rate (refresh60).
+// ed_base = ROM offset >> 11 (all copies are 2 KB aligned).  The CRTC editors program the
+// CRTC timing, so 50/60 Hz pick different ROMs; the pre-CRTC editor is refresh-independent
+// (its refresh is set by the fixed video generator).  $0000/$0800 are in the video RAM
+// region, free as ROM.
+wire        editor_sel = (addr[15:11] == 5'b1110_0);   // $E000-$E7FF
+wire [3:0]  ed_base =
+	crtc_off ? 4'b0000 :                            // pre-CRTC editor   @ $0000
+	mode80   ? (refresh60 ? 4'b0101 : 4'b0100) :    // 80-col: 60Hz @ $2800 / 50Hz @ $2000
+	           (refresh60 ? 4'b0001 : 4'b1100);     // 40-col: 60Hz @ $0800 / 50Hz @ $6000
+wire [14:0] cpu_rom_addr = editor_sel ? {ed_base, addr[10:0]} : addr[14:0];
 
 dpram #(.addr_width(15), .mem_init_file("./roms/pet-universal.mif")) rom
 (
@@ -119,7 +134,10 @@ dpram #(.addr_width(15), .mem_init_file("./roms/pet-universal.mif")) rom
 wire [7:0] 	ram_data;
 wire [7:0] 	vram_data;
 wire [7:0] 	video_data;
-wire [10:0] video_addr;
+// Video RAM read address: CRTC video path or fixed-timing path, selected by crtc_off.
+wire [10:0] video_addr_crtc;
+wire [10:0] video_addr_fixed;
+wire [10:0] video_addr = crtc_off ? video_addr_fixed : video_addr_crtc;
 
 wire	ram_we  = we && ~addr[15];
 
@@ -162,14 +180,19 @@ petvram vram
 //////////////////////////////////////
 // Video hardware.
 //////////////////////////////////////
-// CRTC 6545 (UM6845R) timing: driven by petuniversal_io, consumed by petvideo
+// Two video paths share the screen RAM and char ROM read buses.  crtc_off selects
+// which one drives the address ports (above) and the pixel/sync/retrace outputs
+// (below).  The unselected path keeps running but its outputs are ignored.
+
+// --- CRTC 6545 (UM6845R) path: timing from petuniversal_io, consumed by petvideo ---
 wire        crtc_de, crtc_hde, crtc_vde, crtc_hsync, crtc_vsync, crtc_cursor;
 wire [13:0] crtc_ma;
 wire  [4:0] crtc_ra;
 
-wire	video_on;    // high during display; drives the retrace IRQ (PIA1 CB1 / VIA PB5)
 wire 	video_blank; // PIA1 CA2 screen blank (driven by io)
-wire	video_gfx;	 // VIA CA2 (driven by io; the charset half is selected by MA13)
+wire	video_gfx;	 // VIA CA2 graphics/lower-case select (driven by io)
+
+wire        pix_crtc, de_crtc, hs_crtc, vs_crtc, hb_crtc, vb_crtc, von_crtc;
 
 petvideo vid
 (
@@ -187,19 +210,56 @@ petvideo vid
 	.crtc_hsync(crtc_hsync),
 	.crtc_vsync(crtc_vsync),
 
-	.video_addr(video_addr),
+	.video_addr(video_addr_crtc),
 	.video_data(video_data),
-	.charaddr  (charaddr),
+	.charaddr  (charaddr_crtc),
 	.chardata  (chardata),
 
-	.pix       (pix),
-	.de_out    (de),
-	.HSync     (HSync),
-	.VSync     (VSync),
-	.HBlank    (HBlank),
-	.VBlank    (VBlank),
-	.video_on  (video_on)
+	.pix       (pix_crtc),
+	.de_out    (de_crtc),
+	.HSync     (hs_crtc),
+	.VSync     (vs_crtc),
+	.HBlank    (hb_crtc),
+	.VBlank    (vb_crtc),
+	.video_on  (von_crtc)
 );
+
+// --- Fixed-timing path: free-running 40-col raster, no CRTC (pre-CRTC PET) ---
+wire        pix_fixed, hs_fixed, vs_fixed, hb_fixed, vb_fixed, von_fixed;
+
+petvideo_fixedclock vid_fixed
+(
+	.clk        (clk),
+	.ce_dotp    (ce_vidp),
+	.ce_dotn    (ce_vidn),
+	.refresh60  (refresh60),
+	.reset      (reset),
+
+	.video_blank(video_blank),
+	.video_gfx  (video_gfx),
+
+	.video_addr (video_addr_fixed),
+	.video_data (video_data),
+	.charaddr   (charaddr_fixed),
+	.chardata   (chardata),
+
+	.pix        (pix_fixed),
+	.HSync      (hs_fixed),
+	.VSync      (vs_fixed),
+	.HBlank     (hb_fixed),
+	.VBlank     (vb_fixed),
+	.video_on   (von_fixed)
+);
+
+// --- Output select.  video_on drives the retrace IRQ (PIA1 CB1 / VIA PB5);
+//     de is unused downstream and is synthesised from the blanks here. ---
+wire        video_on = crtc_off ? von_fixed : von_crtc;
+assign pix    = crtc_off ? pix_fixed             : pix_crtc;
+assign de     = crtc_off ? (~hb_fixed & ~vb_fixed) : de_crtc;
+assign HSync  = crtc_off ? hs_fixed              : hs_crtc;
+assign VSync  = crtc_off ? vs_fixed              : vs_crtc;
+assign HBlank = crtc_off ? hb_fixed              : hb_crtc;
+assign VBlank = crtc_off ? vb_fixed              : vb_crtc;
 
 ////////////////////////////////////////////////////////
 // I/O hardware

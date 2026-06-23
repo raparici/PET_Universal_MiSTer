@@ -9,6 +9,7 @@ set_global_assignment -name VERILOG_FILE rtl/UM6845R.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/petuniversal_io.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/petvram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/petvideo.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/petvideo_fixedclock.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/petuniversal_hw.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/keyboard.sv
 set_global_assignment -name SYSTEMVERILOG_FILE PETUniversal.sv

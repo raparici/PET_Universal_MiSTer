@@ -1,20 +1,29 @@
 # PET Universal Board for [MiSTer](https://github.com/MiSTer-devel/Main_MiSTer/wiki)
 
-A Commodore PET **universal board** core for the MiSTer FPGA platform: a single board
-that runs both the **40-column (4032)** and **80-column (8032)** models using a real
-Motorola **6545 CRTC**, exactly like Commodore's late "universal" / Fat-40 board.
+A Commodore PET core for the MiSTer FPGA platform. With the CRTC **on** it is a
+**universal board** that runs both the **40-column (4032)** and **80-column (8032)**
+models using a real Motorola **6545 CRTC**, exactly like Commodore's late "universal" /
+Fat-40 board. With the CRTC **off** it becomes a genuine **pre-CRTC PET** (40-column,
+fixed video timing, original non-CRTC editor ROM) for software that is incompatible with
+the CRTC machines.
 
-This is a **separate, standalone core**. It does **not** replace the existing
-[PET2001](https://github.com/MiSTer-devel/PET2001_MiSTer) core: the machines differ
-(CRTC vs. fixed timing, 40 vs. 80 columns) and some software runs only on one of them.
-
-It is **derived from** PET2001_MiSTer (the MiSTer port) which in turn is a port of
-Thomas Skibo's Pet2001 FPGA design. See **Credits** below.
+It therefore **encapsulates the older PET2001** machine as a single OSD switch, so one
+core covers the whole family. It is **derived from**
+[PET2001_MiSTer](https://github.com/MiSTer-devel/PET2001_MiSTer) (the MiSTer port), which
+in turn is a port of Thomas Skibo's Pet2001 FPGA design. See **Credits** below.
 
 ## Features
 
-- **40 / 80 columns**, switchable from the OSD (`Columns`). A column change selects the
-  matching editor ROM and resets the core so the firmware reprograms the CRTC.
+- **Video mode** (OSD) — one selector picks the machine:
+  - **PET2001 / 3032 (no CRTC)** — pre-CRTC PET: fixed 40-column video timing and the
+    original non-CRTC editor ROM, for software that does not run on the CRTC machines.
+  - **Fat 4032 (CRTC)** — universal board, 40 columns.
+  - **8032 (CRTC)** — universal board, 80 columns.
+
+  Changing mode resets the core so the firmware re-initialises for the new machine.
+- **Refresh rate** (OSD) — **50 Hz** (PAL) or **60 Hz** (NTSC). The CRTC models load the
+  matching editor ROM (the editor programs the CRTC timing); the pre-CRTC model switches
+  its fixed raster. So all three models run at the chosen rate.
 - Real **6545 CRTC** (UM6845R) video timing driving a separate video RAM
   (1 KB mirrored in 40 col, 2 KB linear / even-odd in 80 col).
 - **CPU speed**: Normal / x2 / x4 / x8.
@@ -34,19 +43,22 @@ images in the **`PET_Universal`** folder.
 - **`.PRG`** files are injected straight into RAM — no `LOAD` needed.
 - **`.TAP`** files use the virtual tape: press **F1** to issue `LOAD`, then select the
   `.TAP` in the OSD.
-- **`Columns`** (OSD) switches between 40 and 80 columns; the machine resets so the
-  matching editor ROM reprograms the CRTC.
+- **`Video`** (OSD) selects the machine — **2001/3032 (no CRTC)**, **Fat 4032
+  (CRTC, 40 col)** or **8032 (CRTC, 80 col)**; the core resets so the firmware
+  re-initialises for the chosen mode.
+- **`Refresh Rate`** (OSD) selects **50Hz** or **60Hz** for the chosen model; the core
+  resets so the matching editor ROM (CRTC models) or fixed raster (pre-CRTC) takes effect.
 
 ## System ROM
 
 The default system ROM (BASIC 4.0 + editors + kernal + character ROM) is built into
-the bitstream. The combined image carries both the 40- and 80-column editors so the
-`Columns` switch can select the right one at runtime.
+the bitstream. The combined image carries five editor copies — the pre-CRTC editor and
+the 40- and 80-column CRTC editors, each in 50 Hz and 60 Hz variants — and the core
+selects the right one from the `Video` and `Refresh Rate` switches at runtime.
 
-A custom system ROM can be loaded from the OSD (`Load System ROM`). To support both
-column modes a custom image must include both editors (40-col at the standard `$E000`
-offset and the 80-col editor one address line apart); a stock single-editor dump only
-works in its own mode.
+A custom system ROM can be loaded from the OSD (`Load System ROM`). It must follow the
+built-in image layout (build it the same way the bundled image is built, see
+`harness/roms/build_roms.py`). A stock single-editor dump only works in its own mode.
 
 ## Credits
 

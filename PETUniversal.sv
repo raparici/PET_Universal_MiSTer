@@ -86,7 +86,8 @@ localparam CONF_STR =
 	"P1O3,Diag,Off,On(needs Reset);",
 	"-;",
 	"O2,Screen Color,White,Green;",
-	"O[22],Columns,40,80;",
+	"O[24:23],Video,2001/3032 (no CRTC),Fat 4032 (CRTC),8032 (CRTC);",
+	"O[25],Refresh Rate,50Hz,60Hz;",
 	"OBC,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"O46,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;",
 	"ODE,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
@@ -112,21 +113,30 @@ pll pll
 	.locked(pll_locked)
 );
 
-// 40/80 column select (OSD).  drives the video clocks, RAM/CRTC and the editor ROM.
-wire mode80 = status[22];
+// Video mode (OSD).  0 = PET2001/3032 (no CRTC, fixed-timing 40-col video with the
+// pre-CRTC editor ROM, for software incompatible with the CRTC machines); 1 = 4032
+// (CRTC, 40 col); 2 = 8032 (CRTC, 80 col).  default 0.
+wire [1:0] video_mode = status[24:23];
+wire crtc_off = (video_mode == 2'd0);   // no CRTC: fixed video + pre-CRTC editor
+wire mode80   = (video_mode == 2'd2);   // 80 columns (CRTC only)
 
-// a column-mode change swaps the editor ROM, so pulse reset to re-run the editor
-// init and reprogram the CRTC for the new geometry.  ~64 us hold.
+// Refresh rate (OSD).  0 = 50 Hz (PAL), 1 = 60 Hz (NTSC).  CRTC modes: selects the
+// editor ROM (the editor programs the CRTC timing).  no-CRTC mode: selects the fixed
+// raster (318/262 lines).  default 0 (50 Hz, PAL).
+wire refresh60 = status[25];
+
+// a mode/refresh change swaps the editor ROM and/or the video timing, so pulse reset to
+// re-run the editor cold start for the new configuration.  ~64 us hold.
 reg mode_change_rst = 0;
 always @(posedge clk_sys) begin
-	reg        old_mode80   = 0;
+	reg [2:0]  old_mode     = 0;
 	reg [11:0] mode_rst_cnt = 0;   // ~64 us hold: margin for a clean cold reboot
 
-	old_mode80 <= mode80;
-	if (old_mode80 != mode80) mode_rst_cnt <= 12'hFFF;
-	else if (mode_rst_cnt)    mode_rst_cnt <= mode_rst_cnt - 1'd1;
+	old_mode <= {refresh60, video_mode};
+	if (old_mode != {refresh60, video_mode}) mode_rst_cnt <= 12'hFFF;
+	else if (mode_rst_cnt)                   mode_rst_cnt <= mode_rst_cnt - 1'd1;
 
-	mode_change_rst <= (old_mode80 != mode80) || (mode_rst_cnt != 0);
+	mode_change_rst <= (old_mode != {refresh60, video_mode}) || (mode_rst_cnt != 0);
 end
 
 reg reset = 1;
@@ -185,6 +195,23 @@ always @(posedge clk_sys) begin
 		if (dot_div >= (mode80 ? 4'd3 : 4'd7)) begin dot_div <= 0; ce_dot <= 1; end
 		else                                        dot_div <= dot_div + 1'd1;
 	end
+end
+
+// Fixed-video dot clock (crtc_off path): two ~7.1 MHz phases (clk_sys/9) giving a
+// 448x318 raster ~= 50 Hz (PAL) or 448x266 ~= 59.7 Hz (NTSC, kept just below 60 Hz so
+// the HDMI Vsync-adjust tunes down, not up), independent of the CRTC dot clock.  ce_vidp
+// advances the raster counters; ce_vidn (4 clks later) updates sync edges and the shifter.
+reg ce_vidp;
+reg ce_vidn;
+always @(posedge clk_sys) begin
+	reg [3:0] vdiv = 0;   // 0..8 (9 clks = one dot period)
+
+	ce_vidp <= 0;
+	ce_vidn <= 0;
+	if (vdiv == 4'd8) vdiv <= 0;
+	else              vdiv <= vdiv + 1'd1;
+	if (vdiv == 4'd0) ce_vidp <= 1;
+	if (vdiv == 4'd4) ce_vidn <= 1;
 end
 
 
@@ -361,9 +388,13 @@ petuniversal_hw hw
 	.ce_cpu(ce_1m),      // PIA/VIA on the (turbo) CPU enable
 	.ce_1m(ce_1m_vid),   // CRTC/video CCLK (fixed 1 MHz)
 	.ce_dot(ce_dot),
+	.ce_vidp(ce_vidp),   // fixed-video dot phases (crtc_off path)
+	.ce_vidn(ce_vidn),
 	.de(),
 
-	.mode80(mode80)   // 40/80-column select (OSD status[22])
+	.crtc_off(crtc_off),   // Video=2001/3032: bypass CRTC -> fixed-timing 40-col video
+	.refresh60(refresh60), // 50/60 Hz: CRTC editor ROM select + fixed-raster select
+	.mode80(mode80)        // Video=8032: 80 columns (CRTC only)
 );
 
 
@@ -432,7 +463,7 @@ assign VGA_F1 = 0;
 video_mixer #(.HALF_DEPTH(1)) video_mixer
 (
 	.*,
-	.ce_pix(ce_dot),   // PET pixel clock (8 MHz 40 col / 16 MHz 80 col)
+	.ce_pix(crtc_off ? ce_vidp : ce_dot),   // CRTC dot clock, or ~7 MHz fixed-video clock when CRTC off
 
 	.scandoubler(scale || forced_scandoubler),
 	.hq2x(scale==1),
