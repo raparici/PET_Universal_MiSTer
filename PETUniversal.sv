@@ -83,6 +83,7 @@ localparam CONF_STR =
 	"P1-;",
 	"P1O78,TAP mode,Fast,Normal,Normal+Sound;",
 	"P1O9A,CPU Speed,Normal,x2,x4,x8;",
+	"P1O[26],64KB RAM Expansion,Off,On;",
 	"P1O3,Diag,Off,On(needs Reset);",
 	"-;",
 	"O2,Screen Color,White,Green;",
@@ -92,6 +93,7 @@ localparam CONF_STR =
 	"O46,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;",
 	"ODE,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"-;",
+	"O[28:27],Charset ROM,Auto,Symbolic,Business;",
 	"FC2,ROM,Load System ROM;",
 	"-;",
 	"R0,Reset;",
@@ -125,18 +127,33 @@ wire mode80   = (video_mode == 2'd2);   // 80 columns (CRTC only)
 // raster (318/262 lines).  default 0 (50 Hz, PAL).
 wire refresh60 = status[25];
 
-// a mode/refresh change swaps the editor ROM and/or the video timing, so pulse reset to
-// re-run the editor cold start for the new configuration.  ~64 us hold.
+// 64 KB RAM expansion (OSD).  0 = plain machine, 1 = 8096-style internal expansion
+// board with the write-only $FFF0 banking register.  default 0.  Purely additive:
+// at reset the register is 0, so the machine boots as a plain 8032 until software
+// (e.g. LOS-96) writes $FFF0.  Realistic target is the 8032 (80 col) = an 8096.
+wire exp_en = status[26];
+
+// Charset ROM (OSD).  characters-2 holds both PET character sets in its two halves
+// (charrom A10): half 0 = Symbolic (graphics, upper-case + PETSCII graphics), half 1 =
+// Business (text, lower/upper-case).  0 = Auto: the half follows VIA CA2 (the software
+// graphics/text switch, POKE 59468), as on a real PET; 1 = force Symbolic; 2 = force
+// Business (for software that doesn't set the mode itself).  Display only — independent
+// of the keyboard matrix (which follows mode80), so the keymap is unaffected.
+wire [1:0] charset_sel = status[28:27];
+
+// a mode/refresh/expansion change swaps the editor ROM, video timing or memory map,
+// so pulse reset to re-run the editor cold start (and clear $FFF0) for the new
+// configuration.  ~64 us hold.
 reg mode_change_rst = 0;
 always @(posedge clk_sys) begin
-	reg [2:0]  old_mode     = 0;
+	reg [3:0]  old_mode     = 0;
 	reg [11:0] mode_rst_cnt = 0;   // ~64 us hold: margin for a clean cold reboot
 
-	old_mode <= {refresh60, video_mode};
-	if (old_mode != {refresh60, video_mode}) mode_rst_cnt <= 12'hFFF;
-	else if (mode_rst_cnt)                   mode_rst_cnt <= mode_rst_cnt - 1'd1;
+	old_mode <= {exp_en, refresh60, video_mode};
+	if (old_mode != {exp_en, refresh60, video_mode}) mode_rst_cnt <= 12'hFFF;
+	else if (mode_rst_cnt)                            mode_rst_cnt <= mode_rst_cnt - 1'd1;
 
-	mode_change_rst <= (old_mode != {refresh60, video_mode}) || (mode_rst_cnt != 0);
+	mode_change_rst <= (old_mode != {exp_en, refresh60, video_mode}) || (mode_rst_cnt != 0);
 end
 
 reg reset = 1;
@@ -170,7 +187,11 @@ always @(posedge clk_sys) begin
 	cpu_div <= cpu_div + 1'd1;
 	if(cpu_div == cpu_rate) begin
 		cpu_div  <= 0;
-		cpu_rate <= (tape_active && !status[8:7]) ? 7'd2 : cpu_rates[status[10:9]];
+		// IEEE transfer in progress -> 1 MHz (rate 63): the drives run at a fixed
+		// rate and the KERNAL's IEEE timing is 1 MHz-relative, so turbo would break
+		// disk access.  No effect at 1x or when the bus is idle.
+		cpu_rate <= (tape_active && !status[8:7]) ? 7'd2 :
+		            ieee_active                   ? 7'd63 : cpu_rates[status[10:9]];
 	end
 	ce_1m <= ~(tape_active & ~ram_ready) && !cpu_div;
 end
@@ -394,7 +415,9 @@ petuniversal_hw hw
 
 	.crtc_off(crtc_off),   // Video=2001/3032: bypass CRTC -> fixed-timing 40-col video
 	.refresh60(refresh60), // 50/60 Hz: CRTC editor ROM select + fixed-raster select
-	.mode80(mode80)        // Video=8032: 80 columns (CRTC only)
+	.mode80(mode80),       // Video=8032: 80 columns (CRTC only)
+	.exp_en(exp_en),       // 64 KB RAM expansion (8096-style $FFF0 banking)
+	.charset_sel(charset_sel) // Charset ROM: 0=Auto(CA2), 1=Symbolic, 2=Business
 );
 
 
@@ -506,6 +529,13 @@ always @(posedge clk_sys) if((|status[8:7] ? ce_1m : ce_7mp) && (tape_active || 
 
 st_ieee_bus ieee_bus_te;
 st_ieee_bus ieee_bus_dc;
+
+// IEEE-488 transaction in progress = any handshake line asserted (lines are
+// active-low, idle high).  Combined open-collector state of both drivers (PET via
+// ieee_bus_dc, drives via ieee_bus_te).  Used to drop the CPU to 1 MHz during disk
+// access so turbo doesn't break the (fixed-rate) drive handshake.
+wire ieee_active = ~(ieee_bus_dc.atn & ieee_bus_dc.dav & ieee_bus_dc.nrfd & ieee_bus_dc.ndac & ieee_bus_dc.eoi
+                   & ieee_bus_te.atn & ieee_bus_te.dav & ieee_bus_te.nrfd & ieee_bus_te.ndac & ieee_bus_te.eoi);
 
 wire drive_reset = reset | status[15];
 wire [1:0] drive_led;

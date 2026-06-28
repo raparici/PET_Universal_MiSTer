@@ -26,8 +26,13 @@ in turn is a port of Thomas Skibo's Pet2001 FPGA design. See **Credits** below.
   its fixed raster. So all three models run at the chosen rate.
 - Real **6545 CRTC** (UM6845R) video timing driving a separate video RAM
   (1 KB mirrored in 40 col, 2 KB linear / even-odd in 80 col).
-- **CPU speed**: Normal / x2 / x4 / x8.
-- **IEEE-488 drives** (4040 / 8250) with disk image mounting.
+- **CPU speed**: Normal / x2 / x4 / x8 (drives keep working at any speed).
+- **IEEE-488 drives** with `.d80` / `.d82` (8050 / 8250) and `.d64` (4040) image
+  mounting; single- vs double-sided is detected from the image.
+- **64 KB RAM expansion** (OSD) — 8096-style internal expansion via the `$FFF0`
+  banking register, for software such as LOS-96.
+- **Character set** (OSD) — *Auto* (the software graphics/text switch, `POKE 59468`),
+  or force *Symbolic* (graphics) / *Business* (text, lower-case).
 - **Tape** (`.TAP`) via virtual cassette, and direct **`.PRG`** injection into RAM.
 - Screen color **white / green**, scandoubler / HQ2x / CRT scanline filters,
   aspect-ratio and scaling options.
@@ -56,9 +61,9 @@ the bitstream. The combined image carries five editor copies — the pre-CRTC ed
 the 40- and 80-column CRTC editors, each in 50 Hz and 60 Hz variants — and the core
 selects the right one from the `Video` and `Refresh Rate` switches at runtime.
 
-A custom system ROM can be loaded from the OSD (`Load System ROM`). It must follow the
-built-in image layout (build it the same way the bundled image is built, see
-`harness/roms/build_roms.py`). A stock single-editor dump only works in its own mode.
+A custom system ROM can be loaded from the OSD (`Load System ROM`). It must match the
+built-in combined image layout (the five editor copies plus BASIC 4.0, character ROM and
+kernal at the same offsets). A stock single-editor dump only works in its own mode.
 
 ## Credits
 

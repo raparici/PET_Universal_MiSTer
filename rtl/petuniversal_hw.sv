@@ -78,6 +78,8 @@ module petuniversal_hw
 	input            mode80,     // 0 = 40 col (1 KB + mirror), 1 = 80 col (2 KB linear)
 	input            crtc_off,    // 1 = bypass CRTC, fixed-timing 40-col video (pre-CRTC PET)
 	input            refresh60,   // 0 = 50 Hz, 1 = 60 Hz (selects the CRTC editor ROM / fixed raster)
+	input            exp_en,      // 1 = 64 KB RAM expansion present (8096-style $FFF0 banking)
+	input      [1:0] charset_sel, // charset half: 0 = Auto (VIA CA2), 1 = Symbolic, 2 = Business
 	input            clk,
 	input            ce_7mp,
 	input            ce_7mn,
@@ -99,7 +101,18 @@ wire [7:0]	rom_data;
 // Char ROM address: CRTC video path or fixed-timing path, selected by crtc_off.
 wire [10:0] charaddr_crtc;
 wire [10:0] charaddr_fixed;
-wire [10:0] charaddr = crtc_off ? charaddr_fixed : charaddr_crtc;
+wire [10:0] charaddr_raw = crtc_off ? charaddr_fixed : charaddr_crtc;
+
+// Charset half (charrom A10): 0 = Symbolic (graphics), 1 = Business (text/lower-case);
+// characters-2 holds both halves.  Selected here for both video paths from VIA CA2 so the
+// software graphics/text switch (POKE 59468) works in CRTC and fixed modes alike.  The OSD
+// overrides it: Auto = VIA CA2, Symbolic/Business force the half for software that doesn't
+// set the mode itself.
+wire	video_gfx;	// VIA CA2 graphics/lower-case select (driven by io, below)
+wire charset_half = (charset_sel == 2'd1) ? 1'b0          // force Symbolic
+                  : (charset_sel == 2'd2) ? 1'b1          // force Business
+                  :                          video_gfx;   // Auto: VIA CA2 graphics/text
+wire [10:0] charaddr = {charset_half, charaddr_raw[9:0]};
 wire [7:0] 	chardata;
 
 wire rom_wr = dma_we & dma_addr[15];
@@ -157,7 +170,38 @@ dpram #(.addr_width(15)) ram
 	.wren_b(dma_we & ~dma_addr[15])
 );
 
-wire	vram_we = we && (addr[15:12] == 4'h8);
+//////////////////////////////////////////////////////////////
+// 8096-style 64 KB RAM expansion (write-only $FFF0 banking).
+// When exp_active, the upper 32 KB ($8000-$FFFF) is overlaid by the expansion
+// banks, except the screen ($8000-$8FFF) and I/O ($E800-$EFFF) peek-through
+// windows.  exp_map = "this CPU access targets expansion RAM".  With exp_en=0
+// (or before software writes $FFF0) all these are 0 and the decode collapses
+// to the plain 8032 configuration.
+//////////////////////////////////////////////////////////////
+wire [7:0] exp_data;
+wire       exp_map, exp_active, exp_screen_pt, exp_io_pt;
+
+petexp exp
+(
+	.clk(clk),
+	.reset(reset),
+	.exp_en(exp_en),
+
+	.addr(addr),
+	.data_in(data_in),
+	.we(we),
+	.data_out(exp_data),
+
+	.exp_map(exp_map),
+	.active(exp_active),
+	.screen_pt(exp_screen_pt),
+	.io_pt(exp_io_pt)
+);
+
+// CPU writes the screen RAM only while the screen is visible to the CPU: plain
+// config, or expansion active with screen peek-through.  (The video path always
+// reads the screen RAM regardless of the CPU's view.)
+wire	vram_we = we && (addr[15:12] == 4'h8) && (!exp_active || exp_screen_pt);
 
 // Separate video RAM (universal board): 2KB dual-port.  40 col = 1KB+mirror,
 // 80 col = 2KB linear (even/odd).  Region select ($8xxx) stays here; only
@@ -190,7 +234,8 @@ wire [13:0] crtc_ma;
 wire  [4:0] crtc_ra;
 
 wire 	video_blank; // PIA1 CA2 screen blank (driven by io)
-wire	video_gfx;	 // VIA CA2 graphics/lower-case select (driven by io)
+// video_gfx (VIA CA2 graphics/lower-case select, driven by io) is declared earlier,
+// next to the char ROM address, where it selects the charset half.
 
 wire        pix_crtc, de_crtc, hs_crtc, vs_crtc, hb_crtc, vb_crtc, von_crtc;
 
@@ -265,7 +310,9 @@ assign VBlank = crtc_off ? vb_fixed              : vb_crtc;
 // I/O hardware
 ////////////////////////////////////////////////////////
 wire [7:0] 	io_read_data;
-wire        io_sel = addr[15:8] == 8'hE8;
+// I/O responds in plain config, or with expansion active + I/O peek-through.
+// With expansion active and peek-through off, $E800-$EFFF is bank RAM instead.
+wire        io_sel = (addr[15:8] == 8'hE8) && (!exp_active || exp_io_pt);
 
 petuniversal_io io
 (
@@ -283,6 +330,8 @@ petuniversal_io io
 // Read data mux (to CPU)
 /////////////////////////////////////
 always @(*)
+if (exp_map) data_out = exp_data;       // 8096 expansion bank overlays the upper 32 KB
+else
 casex(addr[15:11])
 	5'b1111_x: data_out = rom_data;     // F000-FFFF
 	5'b1110_1: data_out = io_read_data; // E800-EFFF I/O (ROM contains chargen here, not accessible by CPU)

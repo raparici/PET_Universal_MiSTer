@@ -63,13 +63,31 @@ localparam NS = SUBDRV-1;
 // Reset
 // ====================================================================
 
+// A loaded single-sided (8050) disk is present when any subdrive holds an
+// img_type of 2'b00 (8050/8250 family + size below D82 = a .d80).  The controller
+// detects the number of sides only at its power-up, so this must be stable (not
+// dependent on the active drive) and any change in it must re-run that power-up.
+reg single_disk;
+integer sd_i;
+always @(*) begin
+	single_disk = 1'b0;
+	for (sd_i = 0; sd_i < SUBDRV; sd_i = sd_i + 1)
+		if (img_loaded[sd_i] && img_type[sd_i] == 2'b00)
+			single_disk = 1'b1;
+end
+
 reg [23:0] drv_reset_cnt;
 
 always @(posedge clk_sys) begin
 	reg drv_type_l;
+	reg single_disk_l;
 
-	drv_type_l <= drv_type;
-	if (reset || drv_type_l != drv_type)
+	drv_type_l    <= drv_type;
+	single_disk_l <= single_disk;
+	// Re-init the drive when the OSD type changes OR the disk geometry changes
+	// (e.g. a .d80 mounted into a drive that powered up double-sided), so the
+	// controller re-detects the number of sides and the DOS reads the right disk.
+	if (reset || drv_type_l != drv_type || single_disk_l != single_disk)
 		drv_reset_cnt <= '1;
 	else if (drv_reset_cnt && ce)
 		drv_reset_cnt <= drv_reset_cnt - 1'b1;
@@ -124,7 +142,13 @@ ieeedrv_logic #(
 	.ph2_f(ph2_f),
 	.halt_ctl(halt_ctl),
 
-	.drv_type({drv_type, ~drv_type}),
+	// Drive type to the DOS: 00 = 8050 (single-sided), 01 = 8250 (double-sided),
+	// 10 = 4040.  DOS 2.7 (shared by 8050/8250) reads this to choose single- vs
+	// double-sided access.  A single-sided 8050 disk (.d80) must be read as an 8050;
+	// as an 8250 the DOS looks for the data on the (non-existent) second side and
+	// returns a read error (empty directory).  Present 8050 while a single-sided
+	// image is mounted (single_disk), 8250 otherwise.
+	.drv_type({drv_type, ~drv_type & ~single_disk}),
 	.dos_16k(dos_16k),
 
 	.dev_id(dev_id),
